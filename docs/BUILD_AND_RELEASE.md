@@ -1,34 +1,44 @@
 ﻿# Build and Release
 
-**Document ID:** BS-REL-0001
-**Status:** Initial
+## Requirements
 
-## Target
+- Windows 10/11 x64
+- Python 3.13
+- Dependencies from `requirements-dev.txt`
 
-Windows 10/11 x64.
+## Prepare
 
-## Runtime
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+```
 
-Python 3.13.14 during development.
-Python SHALL NOT be required on target systems.
+## Run
 
-## Packaging
+```powershell
+$env:PYTHONPATH = "src"
+python -m binary_siren
+```
 
-PyInstaller SHALL package the application and required runtime
-libraries.
+## Build
 
-The user SHALL launch the application through binary_siren.exe.
+```powershell
+python -m PyInstaller --clean --noconfirm binary_siren.spec
+```
 
-A one-folder distribution is the initial packaging target.
-One-file packaging may follow if reliable.
+Output:
 
-## Release verification
+`dist/binary_siren/binary_siren.exe`
 
-Test the packaged application outside the development
-environment.
+## Verify
 
-Verify startup, audio device access, recording, playback,
-import, project persistence and export.
+Launch the packaged executable:
 
-A successful development run does not establish release
-compliance.
+```powershell
+& ".\dist\binary_siren\binary_siren.exe"
+```
+
+Confirm that the application opens without a Python interpreter or terminal session.
+
+A release is not verified until the packaged application has been tested independently of the development launch.
