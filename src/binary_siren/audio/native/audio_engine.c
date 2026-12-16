@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <string.h>
+#include <windows.h>
 
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
@@ -11,11 +12,15 @@
 #define BS_NOT_INITIALIZED    2
 #define BS_CONTEXT_ERROR      3
 #define BS_ENUMERATION_ERROR  4
+#define BS_CAPTURE_RUNNING    5
+#define BS_CAPTURE_ERROR      6
 
 #define BS_DEVICE_CAPTURE     1
 #define BS_DEVICE_PLAYBACK    2
-
 #define BS_DEVICE_NAME_LENGTH 256
+#define BS_MAX_CAPTURE_DEVICES 256
+#define BS_RING_CAPACITY      262144
+#define BS_RING_MASK          (BS_RING_CAPACITY - 1)
 
 typedef struct
 {
@@ -27,19 +32,67 @@ typedef struct
     char name[BS_DEVICE_NAME_LENGTH];
 } BS_AudioDeviceInfo;
 
-/* The context must remain at a stable address. */
+/* Context and device objects must remain at stable addresses. */
 static ma_context g_context;
+static ma_device g_capture_device;
+static ma_device_id g_capture_ids[BS_MAX_CAPTURE_DEVICES];
+
 static ma_device_info* g_playback_devices;
 static ma_device_info* g_capture_devices;
 static ma_uint32 g_playback_count;
 static ma_uint32 g_capture_count;
+
 static int g_initialized;
+static int g_capture_initialized;
+static int g_capture_running;
+
+static float g_ring[BS_RING_CAPACITY];
+static volatile LONG64 g_write_index;
+static volatile LONG64 g_read_index;
+static volatile LONG64 g_dropped_samples;
 
 BS_API int32_t binary_siren_audio_refresh_devices(void);
 
+static LONG64 atomic_read(volatile LONG64* value)
+{
+    return InterlockedCompareExchange64(value, 0, 0);
+}
+
+static void capture_callback(
+    ma_device* device,
+    void* output,
+    const void* input,
+    ma_uint32 frame_count
+)
+{
+    (void)device;
+    (void)output;
+
+    if (input == NULL)
+        return;
+
+    const float* samples = (const float*)input;
+    LONG64 write = atomic_read(&g_write_index);
+    LONG64 read = atomic_read(&g_read_index);
+
+    for (ma_uint32 i = 0; i < frame_count; ++i)
+    {
+        if (write - read >= BS_RING_CAPACITY)
+        {
+            InterlockedIncrement64(&g_dropped_samples);
+            continue;
+        }
+
+        g_ring[(uint64_t)write & BS_RING_MASK] = samples[i];
+        ++write;
+    }
+
+    InterlockedExchange64(&g_write_index, write);
+}
+
 BS_API uint32_t binary_siren_audio_abi_version(void)
 {
-    return 1;
+    return 2;
 }
 
 BS_API int32_t binary_siren_audio_initialize(void)
@@ -52,10 +105,7 @@ BS_API int32_t binary_siren_audio_initialize(void)
     };
 
     ma_result result = ma_context_init(
-        backends,
-        1,
-        NULL,
-        &g_context
+        backends, 1, NULL, &g_context
     );
 
     if (result != MA_SUCCESS)
@@ -69,10 +119,6 @@ BS_API int32_t binary_siren_audio_initialize(void)
     {
         ma_context_uninit(&g_context);
         g_initialized = 0;
-        g_playback_devices = NULL;
-        g_capture_devices = NULL;
-        g_playback_count = 0;
-        g_capture_count = 0;
     }
 
     return status;
@@ -83,27 +129,35 @@ BS_API int32_t binary_siren_audio_refresh_devices(void)
     if (!g_initialized)
         return BS_NOT_INITIALIZED;
 
-    ma_device_info* playback_devices = NULL;
-    ma_device_info* capture_devices = NULL;
+    if (g_capture_running)
+        return BS_CAPTURE_RUNNING;
+
+    ma_device_info* playback = NULL;
+    ma_device_info* capture = NULL;
     ma_uint32 playback_count = 0;
     ma_uint32 capture_count = 0;
 
     ma_result result = ma_context_get_devices(
         &g_context,
-        &playback_devices,
+        &playback,
         &playback_count,
-        &capture_devices,
+        &capture,
         &capture_count
     );
 
     if (result != MA_SUCCESS)
         return BS_ENUMERATION_ERROR;
 
-    /* These buffers are owned by miniaudio. Do not free them. */
-    g_playback_devices = playback_devices;
-    g_capture_devices = capture_devices;
+    if (capture_count > BS_MAX_CAPTURE_DEVICES)
+        return BS_ENUMERATION_ERROR;
+
+    g_playback_devices = playback;
+    g_capture_devices = capture;
     g_playback_count = playback_count;
     g_capture_count = capture_count;
+
+    for (ma_uint32 i = 0; i < capture_count; ++i)
+        g_capture_ids[i] = capture[i].id;
 
     return BS_OK;
 }
@@ -131,7 +185,8 @@ BS_API int32_t binary_siren_audio_device_get(
     if (!g_initialized)
         return BS_NOT_INITIALIZED;
 
-    if (output == NULL || output->struct_size < sizeof(BS_AudioDeviceInfo))
+    if (output == NULL ||
+        output->struct_size < sizeof(BS_AudioDeviceInfo))
         return BS_INVALID_ARGUMENT;
 
     const ma_device_info* device = NULL;
@@ -170,13 +225,114 @@ BS_API int32_t binary_siren_audio_device_get(
             output->max_channels = channels;
     }
 
-    memcpy(
-        output->name,
-        device->name,
-        BS_DEVICE_NAME_LENGTH - 1
+    memcpy(output->name, device->name, BS_DEVICE_NAME_LENGTH - 1);
+    output->name[BS_DEVICE_NAME_LENGTH - 1] = '\0';
+
+    return BS_OK;
+}
+
+BS_API int32_t binary_siren_audio_capture_start(
+    uint32_t device_index,
+    uint32_t sample_rate
+)
+{
+    if (!g_initialized)
+        return BS_NOT_INITIALIZED;
+
+    if (g_capture_running || g_capture_initialized)
+        return BS_CAPTURE_RUNNING;
+
+    if (device_index >= g_capture_count ||
+        (sample_rate != 44100 && sample_rate != 48000))
+        return BS_INVALID_ARGUMENT;
+
+    InterlockedExchange64(&g_write_index, 0);
+    InterlockedExchange64(&g_read_index, 0);
+    InterlockedExchange64(&g_dropped_samples, 0);
+
+    ma_device_config config =
+        ma_device_config_init(ma_device_type_capture);
+
+    config.capture.pDeviceID = &g_capture_ids[device_index];
+    config.capture.format = ma_format_f32;
+    config.capture.channels = 1;
+    config.sampleRate = sample_rate;
+    config.dataCallback = capture_callback;
+
+    ma_result result = ma_device_init(
+        &g_context, &config, &g_capture_device
     );
 
-    output->name[BS_DEVICE_NAME_LENGTH - 1] = '\0';
+    if (result != MA_SUCCESS)
+        return BS_CAPTURE_ERROR;
+
+    g_capture_initialized = 1;
+
+    result = ma_device_start(&g_capture_device);
+
+    if (result != MA_SUCCESS)
+    {
+        ma_device_uninit(&g_capture_device);
+        g_capture_initialized = 0;
+        return BS_CAPTURE_ERROR;
+    }
+
+    g_capture_running = 1;
+    return BS_OK;
+}
+
+BS_API int32_t binary_siren_audio_capture_available(void)
+{
+    if (!g_capture_running)
+        return -1;
+
+    LONG64 write = atomic_read(&g_write_index);
+    LONG64 read = atomic_read(&g_read_index);
+
+    return (int32_t)(write - read);
+}
+
+BS_API int32_t binary_siren_audio_capture_read(
+    float* output,
+    uint32_t capacity
+)
+{
+    if (!g_capture_running)
+        return BS_CAPTURE_ERROR;
+
+    if (output == NULL && capacity != 0)
+        return BS_INVALID_ARGUMENT;
+
+    LONG64 read = atomic_read(&g_read_index);
+    LONG64 write = atomic_read(&g_write_index);
+
+    uint32_t count = (uint32_t)(write - read);
+
+    if (count > capacity)
+        count = capacity;
+
+    for (uint32_t i = 0; i < count; ++i)
+        output[i] = g_ring[(uint64_t)(read + i) & BS_RING_MASK];
+
+    InterlockedExchange64(&g_read_index, read + count);
+
+    return (int32_t)count;
+}
+
+BS_API int64_t binary_siren_audio_capture_dropped(void)
+{
+    return atomic_read(&g_dropped_samples);
+}
+
+BS_API int32_t binary_siren_audio_capture_stop(void)
+{
+    if (!g_capture_initialized)
+        return BS_OK;
+
+    ma_device_uninit(&g_capture_device);
+
+    g_capture_initialized = 0;
+    g_capture_running = 0;
 
     return BS_OK;
 }
@@ -186,6 +342,7 @@ BS_API int32_t binary_siren_audio_shutdown(void)
     if (!g_initialized)
         return BS_OK;
 
+    binary_siren_audio_capture_stop();
     ma_context_uninit(&g_context);
 
     g_initialized = 0;
