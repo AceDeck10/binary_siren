@@ -12,3 +12,7 @@ dist/
 *.wav
 *.mp3
 *.flac
+
+/audio_engine.exp
+/audio_engine.lib
+/audio_engine.obj
