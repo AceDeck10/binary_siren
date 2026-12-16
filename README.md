@@ -1,10 +1,13 @@
-﻿# binary_siren
+﻿# Binary Siren
 
-A Windows digital audio workstation.
+Binary Siren is a Windows digital audio workstation.
+
+The repository and Python package use the identifier `binary_siren`.
+The product name is always written as Binary Siren.
 
 ## Purpose
 
-binary_siren provides MIDI composition, audio recording,
+Binary Siren provides MIDI composition, audio recording,
 editing, mixing, plugin hosting and audio export.
 
 ## Initial release

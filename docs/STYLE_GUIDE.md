@@ -61,3 +61,9 @@ Readability takes precedence over the limit.
 Implementation and tests identify their governing specifications.
 Record architecture decisions when made.
 Update specifications before intentional behaviour changes.
+
+## Product naming
+
+Use **Binary Siren** for the product.
+Use `binary_siren` for machine identifiers, paths and code.
+Never use the machine identifier as the displayed product name.

@@ -1,4 +1,3 @@
-
 from pathlib import Path
 
 ROOT = Path(SPECPATH)
@@ -6,7 +5,9 @@ ROOT = Path(SPECPATH)
 analysis = Analysis(
     ["src/binary_siren/__main__.py"],
     pathex=[str(ROOT / "src")],
-    binaries=[],
+    binaries=[
+        (str(ROOT / "build" / "binary_siren_audio.dll"), "."),
+    ],
     datas=[],
     hiddenimports=[],
     hookspath=[],
@@ -40,4 +41,3 @@ distribution = COLLECT(
     upx=True,
     name="binary_siren",
 )
-

@@ -38,3 +38,8 @@ Plugin failures SHOULD be isolated from the main application.
 - Project file format.
 
 No unverified library is an architectural dependency.
+
+## Naming
+
+The product is Binary Siren. Machine identifiers use `binary_siren`.
+The executable remains `binary_siren.exe`.

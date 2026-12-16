@@ -1,32 +1,33 @@
 import sys
 
-from PySide6.QtWidgets import (
-    QApplication,
-    QLabel,
-    QMainWindow,
-    QWidget,
-)
+from PySide6.QtWidgets import QApplication, QMainWindow
+
+from binary_siren.audio.device_panel import AudioDevicePanel
+from binary_siren.audio.native_engine import NativeAudioEngine
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, engine: NativeAudioEngine) -> None:
         super().__init__()
 
-        self.setWindowTitle("binary_siren")
+        self.engine = engine
+
+        self.setWindowTitle("Binary Siren")
         self.resize(1280, 800)
-
-        workspace = QWidget()
-        workspace.setObjectName("workspace")
-
-        self.setCentralWidget(workspace)
+        self.setCentralWidget(AudioDevicePanel(engine))
         self.statusBar().showMessage("Ready")
+
+    def closeEvent(self, event) -> None:
+        self.engine.shutdown()
+        super().closeEvent(event)
 
 
 def main() -> int:
     application = QApplication(sys.argv)
-    application.setApplicationName("binary_siren")
+    application.setApplicationName("Binary Siren")
 
-    window = MainWindow()
+    engine = NativeAudioEngine()
+    window = MainWindow(engine)
     window.show()
 
     return application.exec()
